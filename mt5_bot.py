@@ -150,8 +150,8 @@ SYMBOL_PROFILES = {
 #  CONFIG
 # ══════════════════════════════════════════════════════════════
 class Config:
-    MT5_LOGIN    = 12345678
-    MT5_PASSWORD = "your_password"
+    MT5_LOGIN    = 5049285180
+    MT5_PASSWORD = "*4SkQbCz"
     MT5_SERVER   = "MetaQuotes-Demo"
 
     FIREBASE_KEY_FILE = "serviceAccountKey.json"
@@ -182,7 +182,12 @@ class FirebaseManager:
     def __init__(self):
         self.ok = False
         try:
-            cred = credentials.Certificate(Config.FIREBASE_KEY_FILE)
+            if os.path.exists(Config.FIREBASE_KEY_FILE):
+                cred = credentials.Certificate(Config.FIREBASE_KEY_FILE)
+                log.info("🔑 Firebase: using service account key")
+            else:
+                cred = credentials.ApplicationDefault()
+                log.info("🔑 Firebase: using Application Default Credentials")
             firebase_admin.initialize_app(cred, {"databaseURL": Config.FIREBASE_DB_URL})
             self.ok = True
             log.info("✅ Firebase connected")
