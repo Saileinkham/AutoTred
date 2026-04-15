@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OKJ AutoTrader v3.0 — Gold · Silver · BTC</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+<script type="module">
+import { initializeApp }   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, onValue } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey:            "YOUR_API_KEY",
+  authDomain:        "YOUR_PROJECT.firebaseapp.com",
+  databaseURL:       "https://autotred-1e2d0-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId:         "YOUR_PROJECT",
+  storageBucket:     "YOUR_PROJECT.appspot.com",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId:             "YOUR_APP_ID"
+};
+
+const app = initializeApp(firebaseConfig);
+const DB  = getDatabase(app);
+
+const ASSETS = {
+  XAUUSD: { name:"ทองคำ",   emoji:"🥇", color:"#f5c842", bg:"rgba(245,200,66,.08)"   },
+  XAGUSD: { name:"เงิน",    emoji:"🥈", color:"#c0c8d4", bg:"rgba(192,200,212,.08)"  },
+  BTCUSD: { name:"Bitcoin",  emoji:"₿",  color:"#f7931a", bg:"rgba(247,147,26,.08)"   },
+};
+
+const fmt  = (n,d=2) => n==null?"—":Number(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+const fmtP = n => (n>=0?"+":"")+fmt(n);
+const dc   = d => d==="BUY"?"buy":d==="SELL"?"sell":"neutral";
+const tFmt = iso => { try{ return new Date(iso).toLocaleTimeString("th-TH",{hour:"2-digit",minute:"2-digit",second:"2-digit"}); }catch{return iso;} };
+const $    = id => document.getElementById(id);
+const ai   = sym => ASSETS[sym]||{name:sym,emoji:"💹",color:"#4a9eff",bg:"rgba(74,158,255,.06)"};
+const pd   = sym => sym==="BTCUSD"||sym==="XAUUSD"?2:sym==="XAGUSD"?3:5;
+
+// ─── LIVE STATUS ─────────────────────────────────────────
+onValue(ref(DB,"status"), snap => {
+  const d = snap.val(); if(!d) return;
+
+  // Bot pill
+  const pill = $("bot-pill");
+  pill.className = "pill "+(d.bot_running?"run":"stop");
+  pill.innerHTML = `<span class="dot"></span>${d.bot_running?"● RUNNING":"● STOPPED"}`;
+  $("ts").textContent = "sync "+tFmt(d.updated_at);
+
+  // Account
+  const a = d.account||{};
+  kv("b-balance", "$"+fmt(a.balance), a.currency||"USD");
+  kv("b-equity",  "$"+fmt(a.equity),  "Equity");
+  kv("b-profit",  fmtP(a.profit||0),  "Open P&L", (a.profit||0)>=0?"pos":"neg");
+  kv("b-margin",  "$"+fmt(a.free_margin||0), "Free Margin");
+  $("acc-info").textContent = `${a.server||""}  #${a.login||""}`;
+
+  // Risk Guard
+  renderRisk(d.risk_status||{});
+  renderPos(d.positions||[]);
+  renderSig(d.signals||[]);
+});
+
+// ─── DAILY STATS ─────────────────────────────────────────
+const today = new Date().toISOString().slice(0,10);
+onValue(ref(DB,`daily/${today}`), snap => {
+  const d = snap.val()||{};
+  $("st-trades").textContent = d.trades||0;
+  $("st-wins").textContent   = d.wins  ||0;
+  $("st-loss").textContent   = d.losses||0;
+  $("st-wr").textContent     = (d.win_rate||0)+"%";
+  $("st-pnl").textContent    = fmtP(d.profit||0);
+  $("st-pnl").className      = "sv "+(d.profit>=0?"pos":"neg");
+});
+
+// ─── TRADE HISTORY ───────────────────────────────────────
+onValue(ref(DB,`trades/${today}`), snap => {
+  const d = snap.val()||{};
+  renderHist(Object.values(d).reverse().slice(0,30));
+});
+
+// ─── RENDER: RISK GUARD ──────────────────────────────────
+function renderRisk(rs) {
+  if(!rs||Object.keys(rs).length===0){ $("risk-panel").style.display="none"; return; }
+  $("risk-panel").style.display = "";
+  const ok  = rs.can_trade !== false;
+  $("risk-status").innerHTML = ok
+    ? `<span class="rbadge ok">✅ TRADING</span>`
+    : `<span class="rbadge stop">🛡️ PAUSED — ${rs.reason||""}</span>`;
+
+  const dpct = rs.daily_pnl_pct||0;
+  const ddp  = rs.drawdown_pct||0;
+  const dlim = Math.abs(rs.daily_limit_pct||2);
+  const dmax = rs.max_dd_pct||5;
+
+  $("r-daily").innerHTML = `
+    <div class="rg-row">
+      <span class="rg-lbl">Daily P&L</span>
+      <div class="rg-track"><div class="rg-fill ${dpct<0?'neg':'pos'}" style="width:${Math.min(Math.abs(dpct)/dlim*100,100)}%"></div></div>
+      <span class="rg-val ${dpct<0?'neg':'pos'}">${dpct>=0?"+":""}${dpct.toFixed(2)}% / -${dlim}%</span>
+    </div>
+    <div class="rg-row">
+      <span class="rg-lbl">Drawdown</span>
+      <div class="rg-track"><div class="rg-fill neg" style="width:${Math.min(ddp/dmax*100,100)}%"></div></div>
+      <span class="rg-val ${ddp>dmax*0.7?'neg':'mu'}">${ddp.toFixed(2)}% / ${dmax}%</span>
+    </div>`;
+}
+
+// ─── RENDER: SIGNALS ─────────────────────────────────────
+function renderSig(signals) {
+  const el = $("signals");
+  el.innerHTML = signals.map(s => {
+    const a    = ai(s.symbol);
+    const dig  = pd(s.symbol);
+    const conf = ((s.confidence||0)*100).toFixed(0);
+    const dir  = dc(s.direction);
+    const adx  = s.adx||0;
+    const adxClass = adx >= 30 ? "adx-strong" : adx >= 20 ? "adx-mid" : "adx-weak";
+    const mtfIcon  = s.mtf_trend==="BULL"?"↑ Bull":s.mtf_trend==="BEAR"?"↓ Bear":"→ Neutral";
+    const mtfClass = s.mtf_trend==="BULL"?"buy":s.mtf_trend==="BEAR"?"sell":"neutral";
+    const hasSig   = s.direction!=="NONE";
+    return `
+    <div class="sig-card ${dir}" style="border-left-color:${dir==='buy'?'var(--g)':dir==='sell'?'var(--r)':'var(--muted)'}">
+      <div class="sig-head">
+        <div class="sig-left">
+          <span class="asset-icon" style="background:${a.bg};color:${a.color}">${a.emoji}</span>
+          <div>
+            <div class="sig-sym">${s.symbol}</div>
+            <div class="sig-name muted">${a.name}</div>
+          </div>
+          <span class="dbadge ${dir}">${s.direction}</span>
+        </div>
+        <div class="sig-price mono">${fmt(s.price,dig)}</div>
+      </div>
+
+      <!-- Indicator Pills -->
+      <div class="ind-pills">
+        <span class="pill-ind ${adxClass}">ADX ${adx.toFixed(1)}</span>
+        <span class="pill-ind ${mtfClass}">MTF ${mtfIcon}</span>
+        ${s.rsi!=null?`<span class="pill-ind ${s.rsi<35?"buy":s.rsi>65?"sell":"mu"}">RSI ${(s.rsi||0).toFixed(0)}</span>`:""}
+        ${s.stoch_k!=null?`<span class="pill-ind ${s.stoch_k<30?"buy":s.stoch_k>70?"sell":"mu"}">Stoch ${(s.stoch_k||0).toFixed(0)}</span>`:""}
+        ${s.williams_r!=null?`<span class="pill-ind ${s.williams_r<-75?"buy":s.williams_r>-25?"sell":"mu"}">WR ${(s.williams_r||0).toFixed(0)}</span>`:""}
+        ${s.patterns?`<span class="pill-ind candle">🕯 ${s.patterns}</span>`:""}
+      </div>
+
+      <div class="sig-reason muted">${s.reason||"—"}</div>
+
+      <div class="conf-row">
+        <span class="xs muted">Score ${s.score>=0?"+":""}${(s.score||0).toFixed(1)}</span>
+        <div class="conf-track"><div class="conf-fill ${dir}" style="width:${conf}%"></div></div>
+        <span class="conf-pct ${dir}">${conf}%</span>
+      </div>
+      ${hasSig&&(s.sl||s.tp)?`<div class="sltp xs muted">SL <span class="red">${fmt(s.sl,dig)}</span> · TP <span class="green">${fmt(s.tp,dig)}</span> <span style="float:right">${tFmt(s.time)}</span></div>`:""}
+    </div>`;
+  }).join("")||"<div class='empty'>กำลังโหลด...</div>";
+}
+
+// ─── RENDER: POSITIONS ───────────────────────────────────
+function renderPos(positions) {
+  const tbody = $("pos-body");
+  const total = positions.reduce((s,p)=>s+(p.pnl||0),0);
+  $("pos-meta").textContent = `${positions.length} positions`;
+  $("pos-pnl").textContent  = fmtP(total);
+  $("pos-pnl").className    = "section-meta "+(total>=0?"pos":"neg");
+  if(!positions.length){
+    tbody.innerHTML=`<tr><td colspan="8" class="empty">ไม่มี position ที่เปิดอยู่</td></tr>`; return;
+  }
+  tbody.innerHTML = positions.map(p => {
+    const a = ai(p.symbol); const d = pd(p.symbol);
+    return `
+    <tr>
+      <td><div style="display:flex;align-items:center;gap:6px">
+        <span class="asset-icon sm" style="background:${a.bg};color:${a.color}">${a.emoji}</span>
+        <div><div class="bold">${p.symbol}</div><div class="xs muted">#${p.ticket}</div></div>
+      </div></td>
+      <td><span class="dbadge ${dc(p.type)}">${p.type}</span></td>
+      <td class="mono">${p.volume}</td>
+      <td class="mono muted">${fmt(p.open_price,d)}</td>
+      <td class="mono bright">${fmt(p.current,d)}</td>
+      <td class="mono xs"><span class="red">${fmt(p.sl,d)}</span><br><span class="green">${fmt(p.tp,d)}</span></td>
+      <td class="mono bold ${(p.pnl||0)>=0?'pos':'neg'}">${fmtP(p.pnl)}</td>
+      <td class="xs muted">${tFmt(p.open_time)}</td>
+    </tr>`;
+  }).join("");
+}
+
+// ─── RENDER: HISTORY ─────────────────────────────────────
+function renderHist(trades) {
+  const tbody = $("hist-body");
+  if(!trades.length){ tbody.innerHTML=`<tr><td colspan="9" class="empty">ยังไม่มี trade วันนี้</td></tr>`; return; }
+  tbody.innerHTML = trades.map(t => {
+    const a = ai(t.symbol); const d = pd(t.symbol);
+    return `
+    <tr>
+      <td><span class="abadge ${t.action==='OPEN'?'open':'close'}">${t.action}</span></td>
+      <td><div style="display:flex;align-items:center;gap:5px">
+        <span style="color:${a.color}">${a.emoji}</span>${t.symbol}
+      </div></td>
+      <td><span class="dbadge ${dc(t.direction)}">${t.direction}</span></td>
+      <td class="mono">${fmt(t.lot,3)}</td>
+      <td class="mono">${fmt(t.price,d)}</td>
+      <td class="mono ${(t.pnl||0)===0?'muted':(t.pnl||0)>0?'pos':'neg'}">${(t.pnl||0)===0?"—":fmtP(t.pnl)}</td>
+      <td class="mono xs muted">${(t.confidence||0)>0?((t.confidence*100).toFixed(0)+"%"):"—"}</td>
+      <td class="xs muted" style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${t.patterns||""}">${t.patterns||"—"}</td>
+      <td class="xs muted">${tFmt(t.timestamp)}</td>
+    </tr>`;
+  }).join("");
+}
+
+// helpers
+function kv(id,val,sub,cls=""){
+  const el=$(id); if(!el) return;
+  el.querySelector(".kv").textContent=val;
+  el.querySelector(".ks").textContent=sub;
+  if(cls) el.querySelector(".kv").className="kv "+cls;
+  else el.querySelector(".kv").className="kv";
+}
+setInterval(()=>{ $("clock").textContent=new Date().toLocaleTimeString("th-TH"); },1000);
+</script>
+
+<style>
+:root{
+  --bg:#070a10; --sf:#0c1220; --sf2:#111827;
+  --bd:#192540; --bd2:#1f3050;
+  --tx:#ccd9ee; --mu:#3d5a80; --br:#e8f0ff;
+  --g:#1fd87a; --r:#f04a5c; --b:#4a9eff; --gold:#f5c842; --btc:#f7931a;
+  --mono:'Space Mono',monospace; --ui:'DM Sans',sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--tx);font-family:var(--ui);font-size:14px;min-height:100vh}
+
+/* HEADER */
+.hdr{background:var(--sf);border-bottom:1px solid var(--bd);padding:12px 22px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:99}
+.hdr-l{display:flex;align-items:center;gap:12px}
+.logo-box{width:38px;height:38px;border-radius:9px;background:linear-gradient(135deg,#1a5fff,#a020f0);display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 0 18px rgba(26,95,255,.3)}
+.logo-t{font-size:15px;font-weight:700;color:var(--br);letter-spacing:.5px}
+.logo-s{font-size:10px;color:var(--mu);letter-spacing:3px;text-transform:uppercase}
+.hdr-r{display:flex;align-items:center;gap:14px}
+#clock{font-family:var(--mono);font-size:12px;color:var(--mu)}
+#ts{font-size:11px;color:var(--mu)}
+.pill{display:flex;align-items:center;gap:6px;padding:5px 13px;border-radius:20px;font-size:11px;font-weight:700;letter-spacing:1px}
+.pill.run{background:rgba(31,216,122,.1);border:1px solid rgba(31,216,122,.22);color:var(--g)}
+.pill.stop{background:rgba(240,74,92,.1);border:1px solid rgba(240,74,92,.22);color:var(--r)}
+.dot{width:7px;height:7px;border-radius:50%;background:currentColor;animation:pulse 1.5s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.2}}
+
+/* TICKER */
+.ticker{display:flex;gap:1px;background:var(--bd);border-bottom:1px solid var(--bd)}
+.tick-cell{flex:1;background:var(--sf2);padding:10px 18px;display:flex;align-items:center;gap:10px}
+.tick-icon{font-size:20px}
+.tick-name{font-size:11px;color:var(--mu);letter-spacing:1px;text-transform:uppercase}
+.tick-price{font-family:var(--mono);font-size:17px;font-weight:700;color:var(--br)}
+.tick-sub{font-size:11px;color:var(--mu)}
+
+/* KPI */
+.kpi-row{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--bd);border-bottom:1px solid var(--bd)}
+.kc{background:var(--sf);padding:18px 22px;position:relative;overflow:hidden}
+.kc::after{content:"";position:absolute;bottom:0;left:0;right:0;height:2px;background:linear-gradient(90deg,var(--b),transparent);opacity:.3}
+.kl{font-size:10px;color:var(--mu);letter-spacing:2px;text-transform:uppercase;margin-bottom:6px}
+.kv{font-family:var(--mono);font-size:22px;font-weight:700;color:var(--br)}
+.kv.pos{color:var(--g)} .kv.neg{color:var(--r)}
+.ks{font-size:11px;color:var(--mu);margin-top:3px}
+#acc-info{font-size:11px;color:var(--mu);margin-top:3px}
+
+/* STATS BAR */
+.sbar{display:grid;grid-template-columns:repeat(5,1fr);gap:1px;background:var(--bd);border-bottom:1px solid var(--bd)}
+.sc{background:var(--sf2);padding:14px 18px;text-align:center}
+.sl{font-size:10px;color:var(--mu);letter-spacing:1.5px;text-transform:uppercase;margin-bottom:5px}
+.sv{font-family:var(--mono);font-size:19px;font-weight:700;color:var(--br)}
+.sv.pos{color:var(--g)} .sv.neg{color:var(--r)}
+
+/* RISK GUARD PANEL */
+#risk-panel{background:var(--sf);border-bottom:1px solid var(--bd);padding:10px 22px}
+.risk-hdr{display:flex;align-items:center;gap:12px;margin-bottom:8px}
+.risk-title{font-size:10px;font-weight:700;color:var(--mu);letter-spacing:2px;text-transform:uppercase}
+.rbadge{padding:3px 10px;border-radius:4px;font-size:11px;font-weight:700}
+.rbadge.ok{background:rgba(31,216,122,.1);color:var(--g);border:1px solid rgba(31,216,122,.2)}
+.rbadge.stop{background:rgba(240,74,92,.1);color:var(--r);border:1px solid rgba(240,74,92,.2)}
+.rg-row{display:flex;align-items:center;gap:10px;margin-bottom:5px}
+.rg-lbl{font-size:10px;color:var(--mu);width:70px;flex-shrink:0}
+.rg-track{flex:1;height:4px;background:var(--bd2);border-radius:2px;overflow:hidden;max-width:200px}
+.rg-fill{height:100%;border-radius:2px;transition:width .5s}
+.rg-fill.pos{background:var(--g)} .rg-fill.neg{background:var(--r)}
+.rg-val{font-family:var(--mono);font-size:11px}
+
+/* MAIN */
+.main{padding:18px 20px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:var(--sf);border:1px solid var(--bd);border-radius:10px;overflow:hidden}
+.full{grid-column:1/-1}
+.ch{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--bd)}
+.ct{font-size:11px;font-weight:700;color:var(--b);letter-spacing:2px;text-transform:uppercase}
+.section-meta{font-size:11px;color:var(--mu)}
+.section-meta.pos{color:var(--g)} .section-meta.neg{color:var(--r)}
+.cb{padding:14px 16px}
+
+/* SIGNALS */
+.sig-card{padding:12px 14px;border-radius:6px;margin-bottom:10px;border-left:3px solid var(--mu);background:var(--sf2);transition:transform .15s}
+.sig-card:hover{transform:translateX(2px)}
+.sig-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.sig-left{display:flex;align-items:center;gap:8px}
+.asset-icon{width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:14px}
+.asset-icon.sm{width:22px;height:22px;font-size:11px;border-radius:4px}
+.sig-sym{font-family:var(--mono);font-size:13px;font-weight:700;color:var(--br)}
+.sig-name{font-size:10px}
+.sig-price{font-size:13px;font-weight:700;color:var(--br)}
+.sig-reason{font-size:11px;margin-bottom:7px;color:var(--mu);line-height:1.5}
+.conf-row{display:flex;align-items:center;gap:6px;margin-bottom:5px}
+.conf-track{flex:1;height:3px;background:var(--bd2);border-radius:2px;overflow:hidden}
+.conf-fill{height:100%;border-radius:2px;transition:width .5s}
+.conf-fill.buy{background:var(--g)} .conf-fill.sell{background:var(--r)} .conf-fill.neutral{background:var(--mu)}
+.conf-pct{font-size:11px;font-weight:700;min-width:32px;text-align:right}
+.conf-pct.buy{color:var(--g)} .conf-pct.sell{color:var(--r)} .conf-pct.neutral{color:var(--mu)}
+.sltp{border-top:1px solid var(--bd);padding-top:5px;margin-top:4px}
+
+/* INDICATOR PILLS */
+.ind-pills{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:7px}
+.pill-ind{font-size:10px;font-family:var(--mono);padding:2px 7px;border-radius:3px;background:rgba(30,40,60,.6);border:1px solid var(--bd2);color:var(--mu)}
+.pill-ind.buy{background:rgba(31,216,122,.08);border-color:rgba(31,216,122,.2);color:var(--g)}
+.pill-ind.sell{background:rgba(240,74,92,.08);border-color:rgba(240,74,92,.2);color:var(--r)}
+.pill-ind.adx-strong{background:rgba(74,158,255,.1);border-color:rgba(74,158,255,.25);color:var(--b)}
+.pill-ind.adx-mid{background:rgba(74,158,255,.05);border-color:rgba(74,158,255,.12);color:var(--b);opacity:.7}
+.pill-ind.adx-weak{color:var(--mu);opacity:.5}
+.pill-ind.candle{background:rgba(245,200,66,.08);border-color:rgba(245,200,66,.2);color:var(--gold)}
+.pill-ind.neutral{color:var(--mu)}
+
+/* TABLE */
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{font-size:10px;color:var(--mu);font-weight:600;letter-spacing:1px;text-transform:uppercase;padding:7px 10px;border-bottom:1px solid var(--bd);text-align:left}
+td{padding:9px 10px;border-bottom:1px solid rgba(25,37,64,.5);vertical-align:middle}
+tr:last-child td{border-bottom:none}
+tr:hover td{background:rgba(74,158,255,.025)}
+.empty{text-align:center;color:var(--mu);padding:28px!important}
+
+/* BADGES */
+.dbadge{display:inline-block;padding:3px 9px;border-radius:3px;font-size:10px;font-weight:700;letter-spacing:1px;font-family:var(--mono)}
+.dbadge.buy{background:rgba(31,216,122,.12);color:var(--g)}
+.dbadge.sell{background:rgba(240,74,92,.12);color:var(--r)}
+.dbadge.neutral{background:rgba(61,90,128,.15);color:var(--mu)}
+.abadge{display:inline-block;padding:3px 9px;border-radius:3px;font-size:10px;font-weight:700;letter-spacing:1px}
+.abadge.open{background:rgba(31,216,122,.1);color:var(--g)}
+.abadge.close{background:rgba(240,74,92,.1);color:var(--r)}
+
+/* UTILS */
+.mono{font-family:var(--mono)} .bright,.br{color:var(--br)} .muted,.mu{color:var(--mu)}
+.bold{font-weight:700} .xs{font-size:11px}
+.green{color:var(--g)} .red{color:var(--r)} .pos{color:var(--g)} .neg{color:var(--r)}
+footer{text-align:center;padding:14px;color:var(--mu);font-size:10px;letter-spacing:2px;border-top:1px solid var(--bd);margin-top:4px}
+
+@media(max-width:768px){
+  .kpi-row,.ticker{grid-template-columns:1fr 1fr}
+  .sbar{grid-template-columns:repeat(3,1fr)}
+  .main{grid-template-columns:1fr;padding:12px}
+  .full{grid-column:1}
+}
+</style>
+</head>
+<body>
+
+<!-- HEADER -->
+<header class="hdr">
+  <div class="hdr-l">
+    <div class="logo-box">⚡</div>
+    <div>
+      <div class="logo-t">OKJ AUTOTRADER v3.0</div>
+      <div class="logo-s">ADX · MTF · StochRSI · Candles · WR%</div>
+    </div>
+  </div>
+  <div class="hdr-r">
+    <span id="clock">--:--:--</span>
+    <span id="ts">Connecting...</span>
+    <div class="pill stop" id="bot-pill"><span class="dot"></span>CONNECTING</div>
+  </div>
+</header>
+
+<!-- ASSET TICKER -->
+<div class="ticker">
+  <div class="tick-cell">
+    <span class="tick-icon">🥇</span>
+    <div><div class="tick-name">XAUUSD · ทองคำ</div><div class="tick-sub">Gold · M15 · HTF H1</div></div>
+  </div>
+  <div class="tick-cell">
+    <span class="tick-icon">🥈</span>
+    <div><div class="tick-name">XAGUSD · เงิน</div><div class="tick-sub">Silver · M15 · HTF H1</div></div>
+  </div>
+  <div class="tick-cell">
+    <span class="tick-icon" style="color:#f7931a">₿</span>
+    <div><div class="tick-name">BTCUSD · Bitcoin</div><div class="tick-sub">BTC · H1 · HTF H4 · 24/7</div></div>
+  </div>
+</div>
+
+<!-- KPI ROW -->
+<div class="kpi-row">
+  <div class="kc" id="b-balance"><div class="kl">Balance</div><div class="kv">—</div><div id="acc-info">—</div></div>
+  <div class="kc" id="b-equity"> <div class="kl">Equity</div> <div class="kv">—</div><div class="ks">Equity</div></div>
+  <div class="kc" id="b-profit"> <div class="kl">Open P&L</div><div class="kv">—</div><div class="ks">—</div></div>
+  <div class="kc" id="b-margin"> <div class="kl">Free Margin</div><div class="kv">—</div><div class="ks">—</div></div>
+</div>
+
+<!-- DAILY STATS -->
+<div class="sbar">
+  <div class="sc"><div class="sl">Trades Today</div><div class="sv" id="st-trades">—</div></div>
+  <div class="sc"><div class="sl">Wins</div><div class="sv pos" id="st-wins">—</div></div>
+  <div class="sc"><div class="sl">Losses</div><div class="sv neg" id="st-loss">—</div></div>
+  <div class="sc"><div class="sl">Win Rate</div><div class="sv" id="st-wr">—</div></div>
+  <div class="sc"><div class="sl">Today P&L</div><div class="sv" id="st-pnl">—</div></div>
+</div>
+
+<!-- RISK GUARD PANEL -->
+<div id="risk-panel" style="display:none">
+  <div class="risk-hdr">
+    <span class="risk-title">🛡️ Risk Guard</span>
+    <span id="risk-status"></span>
+  </div>
+  <div id="r-daily"></div>
+</div>
+
+<!-- MAIN GRID -->
+<main class="main">
+
+  <!-- SIGNALS -->
+  <div class="card">
+    <div class="ch">
+      <span class="ct">📡 Signals</span>
+      <span class="section-meta">ADX · MTF · EMA · RSI · MACD · Candles</span>
+    </div>
+    <div class="cb" id="signals"><div class="empty">กำลังโหลด...</div></div>
+  </div>
+
+  <!-- OPEN POSITIONS -->
+  <div class="card">
+    <div class="ch">
+      <span class="ct">📊 Open Positions</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        <span class="section-meta" id="pos-meta">—</span>
+        <span class="section-meta" id="pos-pnl">—</span>
+      </div>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr>
+          <th>Asset</th><th>Dir</th><th>Lot</th>
+          <th>Open</th><th>Current</th><th>SL/TP</th><th>P&L</th><th>Time</th>
+        </tr></thead>
+        <tbody id="pos-body"><tr><td colspan="8" class="empty">กำลังโหลด...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- TRADE HISTORY -->
+  <div class="card full">
+    <div class="ch">
+      <span class="ct">📋 Trade History — Today</span>
+      <span class="section-meta">Realtime · Firebase</span>
+    </div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr>
+          <th>Action</th><th>Symbol</th><th>Dir</th>
+          <th>Lot</th><th>Price</th><th>P&L</th><th>Conf</th><th>Patterns</th><th>Time</th>
+        </tr></thead>
+        <tbody id="hist-body"><tr><td colspan="9" class="empty">กำลังโหลด...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+</main>
+
+<footer>OKJ AUTOTRADER v3.0 · EMA·RSI·MACD·ADX·StochRSI·WR·MTF·Candles · Firebase</footer>
+</body>
+</html>
